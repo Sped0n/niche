@@ -1,0 +1,12 @@
+services:
+  niche:
+    image: niche:local
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9000:9000"
+    volumes:
+      - niche-data:/data
+
+volumes:
+  niche-data:

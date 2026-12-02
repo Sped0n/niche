@@ -1,0 +1,7 @@
+**
+!Dockerfile
+!go.mod
+!go.sum
+!cmd/
+!cmd/niche/
+!cmd/niche/*.go

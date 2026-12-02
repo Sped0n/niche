@@ -1,0 +1,118 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	madmin "github.com/minio/madmin-go/v3"
+	minio "github.com/minio/minio-go/v7"
+	"github.com/minio/minio-go/v7/pkg/credentials"
+)
+
+const (
+	bucket       = "nix-cache"
+	cacheInfoKey = "nix-cache-info"
+	writerPolicy = "niche-writer"
+	publicPolicy = `{
+  "Version": "2012-10-17",
+  "Statement": [{"Effect": "Allow", "Principal": "*", "Action": "s3:GetObject", "Resource": "arn:aws:s3:::` + bucket + `/*"}]
+}`
+	writerPolicyDocument = `{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Effect": "Allow", "Action": ["s3:GetBucketLocation", "s3:ListBucket", "s3:ListBucketMultipartUploads"], "Resource": "arn:aws:s3:::` + bucket + `"},
+    {"Effect": "Allow", "Action": ["s3:AbortMultipartUpload", "s3:GetObject", "s3:ListMultipartUploadParts", "s3:PutObject"], "Resource": "arn:aws:s3:::` + bucket + `/*"}
+  ]
+}`
+)
+
+func s3Client(user, password string) (*minio.Client, error) {
+	return minio.New(endpoint, &minio.Options{
+		Creds:        credentials.NewStaticV4(user, password, ""),
+		BucketLookup: minio.BucketLookupPath,
+	})
+}
+
+func bootstrap(ctx context.Context, rootPassword, writerPassword string, priority int) error {
+	client, err := s3Client(rootUser, rootPassword)
+	if err != nil {
+		return err
+	}
+	exists, err := client.BucketExists(ctx, bucket)
+	if err != nil {
+		return fmt.Errorf("check cache bucket: %w", err)
+	}
+	if !exists {
+		if err := client.MakeBucket(ctx, bucket, minio.MakeBucketOptions{}); err != nil {
+			return fmt.Errorf("create cache bucket: %w", err)
+		}
+	}
+	info := fmt.Sprintf("StoreDir: /nix/store\nWantMassQuery: 1\nPriority: %d\n", priority)
+	if _, err := client.PutObject(ctx, bucket, cacheInfoKey, strings.NewReader(info), int64(len(info)), minio.PutObjectOptions{
+		ContentType: "text/plain",
+	}); err != nil {
+		return fmt.Errorf("write %s: %w", cacheInfoKey, err)
+	}
+	if err := configureWriter(ctx, rootPassword, writerPassword); err != nil {
+		return err
+	}
+	if err := client.SetBucketPolicy(ctx, bucket, publicPolicy); err != nil {
+		return fmt.Errorf("allow anonymous cache reads: %w", err)
+	}
+	return nil
+}
+
+func adminClient(user, password string) (*madmin.AdminClient, error) {
+	return madmin.NewWithOptions(endpoint, &madmin.Options{
+		Creds: credentials.NewStaticV4(user, password, ""),
+	})
+}
+
+func configureWriter(ctx context.Context, rootPassword, writerPassword string) error {
+	admin, err := adminClient(rootUser, rootPassword)
+	if err != nil {
+		return err
+	}
+	if _, lookupErr := admin.GetUserInfo(ctx, writerUser); lookupErr != nil {
+		if madmin.ToErrorResponse(lookupErr).Code != "XMinioAdminNoSuchUser" {
+			return fmt.Errorf("check writer account: %w", lookupErr)
+		}
+		if addErr := admin.AddUser(ctx, writerUser, writerPassword); addErr != nil {
+			return fmt.Errorf("create writer account: %w", addErr)
+		}
+	}
+	if policyErr := admin.AddCannedPolicy(ctx, writerPolicy, []byte(writerPolicyDocument)); policyErr != nil {
+		return fmt.Errorf("save writer policy: %w", policyErr)
+	}
+	_, err = admin.AttachPolicy(ctx, madmin.PolicyAssociationReq{
+		User: writerUser, Policies: []string{writerPolicy},
+	})
+	if err != nil && madmin.ToErrorResponse(err).Code != "XMinioAdminPolicyChangeAlreadyApplied" {
+		return fmt.Errorf("attach writer policy: %w", err)
+	}
+	writer, err := s3Client(writerUser, writerPassword)
+	if err != nil {
+		return err
+	}
+	// HeadBucket requires the writer's bucket permission; public object reads don't grant it.
+	exists, err := writer.BucketExists(ctx, bucket)
+	if err != nil {
+		return fmt.Errorf("verify writer (existing passwords are not overwritten): %w", err)
+	}
+	if !exists {
+		return fmt.Errorf("verify writer: cache bucket %q does not exist", bucket)
+	}
+	return nil
+}
+
+func cacheUsage(ctx context.Context, client *minio.Client) (objects, size int64, err error) {
+	for object := range client.ListObjectsIter(ctx, bucket, minio.ListObjectsOptions{Recursive: true}) {
+		if object.Err != nil {
+			return 0, 0, fmt.Errorf("scan cache usage: %w", object.Err)
+		}
+		objects++
+		size += object.Size
+	}
+	return objects, size, ctx.Err()
+}
