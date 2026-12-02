@@ -41,39 +41,60 @@ jobs:
       - name: Run prek checks
         run: nix develop -c prek run --all-files
 
+  image:
+    needs: check
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Nix
+        uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Build the multi-platform image
+      - name: Build the image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
-          outputs: type=oci,dest=${{ runner.temp }}/niche.oci.tar
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=oci,dest=${{ runner.temp }}/niche-${{ matrix.arch }}.oci.tar
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=niche-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=niche-${{ matrix.arch }}
 
       - name: Test the Docker image
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
           nix shell --inputs-from . nixpkgs#skopeo -c skopeo --insecure-policy --tmpdir "$RUNNER_TEMP" \
-            --override-arch amd64 copy "oci-archive:$RUNNER_TEMP/niche.oci.tar" docker-daemon:niche:local
+            copy "oci-archive:$RUNNER_TEMP/niche-$ARCH.oci.tar" docker-daemon:niche:local
           bash tests/smoke.sh
 
       - name: Store the tested image for publishing
         if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: niche-image
-          path: ${{ runner.temp }}/niche.oci.tar
+          name: niche-image-${{ matrix.arch }}
+          path: ${{ runner.temp }}/niche-${{ matrix.arch }}.oci.tar
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
 
   publish:
-    needs: check
+    needs: image
     if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     permissions:
@@ -88,10 +109,11 @@ jobs:
       - name: Set up Nix
         uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
 
-      - name: Download the tested image
+      - name: Download the tested images
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: niche-image
+          pattern: niche-image-*
+          merge-multiple: true
           path: ${{ runner.temp }}
 
       - name: Log in to GHCR
@@ -101,11 +123,18 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Publish the tested image
+      - name: Publish the tested images
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           revision="$image:sha-$GITHUB_SHA"
-          nix shell --inputs-from . nixpkgs#skopeo -c skopeo --insecure-policy --tmpdir "$RUNNER_TEMP" \
-            copy --all --preserve-digests --dest-authfile "${DOCKER_CONFIG:-$HOME/.docker}/config.json" \
-            "oci-archive:$RUNNER_TEMP/niche.oci.tar" "docker://$revision"
-          docker buildx imagetools create --tag "$image:latest" "$revision"
+          authfile="${DOCKER_CONFIG:-$HOME/.docker}/config.json"
+          for arch in amd64 arm64; do
+            test -s "$RUNNER_TEMP/niche-$arch.oci.tar"
+          done
+          for arch in amd64 arm64; do
+            nix shell --inputs-from . nixpkgs#skopeo -c skopeo --insecure-policy --tmpdir "$RUNNER_TEMP" \
+              copy --all --preserve-digests --dest-authfile "$authfile" \
+              "oci-archive:$RUNNER_TEMP/niche-$arch.oci.tar" "docker://$revision-$arch"
+          done
+          docker buildx imagetools create --tag "$revision" --tag "$image:latest" \
+            "$revision-amd64" "$revision-arm64"

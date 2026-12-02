@@ -1,0 +1,4 @@
+# GitHub supports this hosted label before the pinned actionlint recognizes it.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04-arm
