@@ -20,7 +20,7 @@ trap cleanup EXIT
 
 wait_ready() {
   for ((attempt = 0; attempt < 60; attempt++)); do
-    if docker exec "$container" niche status --quiet >/dev/null 2>&1; then
+    if [[ $(docker inspect --format '{{.State.Health.Status}}' "$container") == healthy ]]; then
       return 0
     fi
     [[ $(docker inspect --format '{{.State.Running}}' "$container") == true ]] || return 1

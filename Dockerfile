@@ -10,7 +10,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/niche ./cmd/niche
 RUN install -d -m 0700 /out/data /out/run
 
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+FROM scratch
 
 COPY --from=silo /usr/bin/silo /usr/local/bin/silo
 COPY --from=silo /licenses/LICENSE /licenses/NOTICE /licenses/CREDITS /usr/share/doc/silo/
@@ -19,9 +19,10 @@ COPY --from=build /out/niche /usr/local/bin/niche
 COPY --from=build --chown=10001:10001 /out/data/ /data/
 COPY --from=build --chown=10001:10001 /out/run/ /run/niche/
 
-ENV HOME=/run/niche
+ENV HOME=/run/niche PATH=/usr/local/bin
 USER 10001:10001
 EXPOSE 9000
-HEALTHCHECK --interval=10s --timeout=3s --start-period=60s CMD ["niche", "status", "--quiet"]
-ENTRYPOINT ["niche"]
+HEALTHCHECK --interval=10s --timeout=3s --start-period=60s \
+    CMD ["/usr/local/bin/niche", "status", "--quiet"]
+ENTRYPOINT ["/usr/local/bin/niche"]
 CMD ["serve"]
