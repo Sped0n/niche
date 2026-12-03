@@ -34,6 +34,10 @@ func newCacheProxy(serverContext context.Context, gc *cacheGC) http.Handler {
 			// S3 signs the original host, path, and query.
 			request.Out.Host = request.In.Host
 			request.Out.URL.RawQuery = request.In.URL.RawQuery
+			if isRootCacheRead(request.In) {
+				request.Out.URL.Path = "/" + bucket + request.In.URL.Path
+				request.Out.URL.RawPath = ""
+			}
 		},
 	}
 	if gc == nil {
@@ -58,6 +62,18 @@ func newCacheProxy(serverContext context.Context, gc *cacheGC) http.Handler {
 		}
 		gc.proxyWrite(serverContext, proxy, w, r)
 	})
+}
+
+func isRootCacheRead(r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	// Leave signed and presigned requests on their original S3 paths.
+	if r.Header.Get("Authorization") != "" || r.URL.RawQuery != "" || r.URL.EscapedPath() != r.URL.Path {
+		return false
+	}
+	key := strings.TrimPrefix(r.URL.Path, "/")
+	return validCacheKey(key) && (key == cacheInfoKey || isNarInfoKey(key) || strings.HasPrefix(key, "nar/"))
 }
 
 func validCacheKey(key string) bool {

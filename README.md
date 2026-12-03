@@ -10,8 +10,8 @@ docker compose exec niche niche healthcheck
 ```
 
 - Prebuilt image: `ghcr.io/sped0n/niche:latest` or `ghcr.io/sped0n/niche:<commit>`. Replace `image:` and remove `build: .` in [`compose.yml`](compose.yml).
-- Reader URL: `http://localhost:9000/nix-cache` or `https://<host>/nix-cache` behind a reverse proxy.
-- Publisher URL: `s3://nix-cache?endpoint=localhost:9000&scheme=http`. Use S3 writer credentials and HTTPS for remote uploads.
+- Reader URL: `http://localhost:9000` or `https://<host>` behind a reverse proxy. `/default` URLs also work.
+- Publisher URL: `s3://default?endpoint=localhost:9000&scheme=http`. Use S3 writer credentials and HTTPS for remote uploads.
 - Storage: `/data`, or separate mounts for `/data/.niche` (back up) and `/data/silo` (cache). Both must be writable by UID and GID `10001`.
 - Nix clients: add the endpoint to `extra-substituters` and the public signing key to `extra-trusted-public-keys`.
 - Publishers: sign store paths before upload. Keep the private signing key on the publisher.

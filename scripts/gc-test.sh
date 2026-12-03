@@ -33,7 +33,7 @@ start_cache() {
     -e NICHE_ROOT_PASSWORD="$root_password" -e NICHE_WRITER_PASSWORD="$AWS_SECRET_ACCESS_KEY" \
     -e NICHE_CACHE_MAX_GIB="$1" "$image")
   endpoint=$(docker port "$container" 9000/tcp)
-  url="http://$endpoint/nix-cache"
+  url="http://$endpoint/default"
   wait_for status_is 200 "$url/nix-cache-info"
 }
 
@@ -54,8 +54,8 @@ printf 'Nix upload through the GC proxy: %s\n' "$fixture" > "$fixture/payload"
 store_path=$(nix store add-path --store "$source_store" "$fixture/payload")
 nix key generate-secret --key-name niche-test-1 > "$fixture/signing-key"
 nix store sign --store "$source_store" --key-file "$fixture/signing-key" "$store_path"
-nix copy --from "$source_store" --to "s3://nix-cache?scheme=http&endpoint=$endpoint" "$store_path"
-nix copy --from "$url" --to "$target_store" \
+nix copy --from "$source_store" --to "s3://default?scheme=http&endpoint=$endpoint" "$store_path"
+nix copy --from "http://$endpoint" --to "$target_store" \
   --option trusted-public-keys "$(nix key convert-secret-to-public < "$fixture/signing-key")" "$store_path"
 cmp "$fixture/payload" "$fixture/restored$store_path"
 

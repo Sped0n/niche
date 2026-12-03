@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	bucket       = "nix-cache"
+	bucket       = "default"
 	cacheInfoKey = "nix-cache-info"
 	writerPolicy = "niche-writer"
 	publicPolicy = `{

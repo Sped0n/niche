@@ -40,13 +40,13 @@ state_mount=(--mount "type=volume,src=$state_volume,target=/data/.niche")
 start_with_state() {
   container=$(docker run -d --publish 127.0.0.1::9000 "${state_mount[@]}" --mount type=volume,target=/data/silo "$image")
   wait_ready
-  url="http://$(docker port "$container" 9000/tcp)/nix-cache"
+  url="http://$(docker port "$container" 9000/tcp)/default"
 }
 
 start_with_state
 status_output=$(docker exec "$container" niche healthcheck --quiet 2>&1)
 [[ -z "$status_output" ]]
-[[ $(docker exec "$container" niche stats) == 'nix-cache: 1 objects, 51 bytes' ]]
+[[ $(docker exec "$container" niche stats) == 'default: 1 objects, 51 bytes' ]]
 [[ $(docker exec "$container" niche writer list) == '[]' ]]
 created=$(docker exec "$container" niche writer create fresh-writer)
 retired=$(docker exec "$container" niche writer create retired-writer)
@@ -63,7 +63,7 @@ container=
 
 # Reuse only the backed-up state. Neither cache objects nor revoked keys should return.
 start_with_state
-[[ $(docker exec "$container" niche stats) == 'nix-cache: 1 objects, 51 bytes' ]]
+[[ $(docker exec "$container" niche stats) == 'default: 1 objects, 51 bytes' ]]
 [[ $(docker exec "$container" niche writer list) == '["fresh-writer"]' ]]
 [[ $(curl -sS -o /dev/null -w '%{http_code}' "$url/before-move") == 404 ]]
 [[ $(curl -sS -o /dev/null -w '%{http_code}' "${retired_auth[@]}" --upload-file "$secrets/payload" "$url/retired") == 403 ]]
@@ -80,9 +80,10 @@ printf '%s
 chmod 0444 "$secrets/root" "$secrets/writer"
 container=$(docker run -d --publish 127.0.0.1::9000 --mount type=volume,target=/data   --mount "type=bind,src=$secrets/root,dst=/run/secrets/root,readonly"   --mount "type=bind,src=$secrets/writer,dst=/run/secrets/writer,readonly"   -e NICHE_ROOT_PASSWORD_FILE=/run/secrets/root   -e NICHE_WRITER_PASSWORD_FILE=/run/secrets/writer "$image")
 wait_ready
-url="http://$(docker port "$container" 9000/tcp)/nix-cache"
+url="http://$(docker port "$container" 9000/tcp)/default"
 writer_auth=(--aws-sigv4 'aws:amz:us-east-1:s3' --user "writer:$writer_password")
-[[ $(curl -fsS "$url/nix-cache-info") == *'Priority: 40' ]]
+[[ $(curl -fsS "${url%/default}/nix-cache-info") == *'Priority: 40' ]]
+curl -fsSI "${url%/default}/nix-cache-info" >/dev/null
 curl -fsS "${writer_auth[@]}" --upload-file "$secrets/payload" "$url/smoke"
 [[ $(curl -fsS "$url/smoke") == 'test payload' ]]
 [[ $(curl -sS -o /dev/null -w '%{http_code}' "$url?list-type=2") == 403 ]]
@@ -98,13 +99,13 @@ if docker exec "$container" niche writer create ci-writer >/dev/null 2>&1; then
   exit 1
 fi
 curl -fsS "${ci_auth[@]}" --upload-file "$secrets/payload" "$url/ci-smoke"
-[[ $(curl -fsS "$url/ci-smoke") == 'test payload' ]]
+[[ $(curl -fsS "${ci_auth[@]}" "$url/ci-smoke") == 'test payload' ]]
 [[ $(curl -sS -o /dev/null -w '%{http_code}' "${ci_auth[@]}" -X DELETE "$url/ci-smoke") == 403 ]]
 
 docker restart "$container" >/dev/null
 wait_ready
-url="http://$(docker port "$container" 9000/tcp)/nix-cache"
-[[ $(docker exec "$container" niche stats) == 'nix-cache: 3 objects, 77 bytes' ]]
+url="http://$(docker port "$container" 9000/tcp)/default"
+[[ $(docker exec "$container" niche stats) == 'default: 3 objects, 77 bytes' ]]
 curl -fsS "${ci_auth[@]}" --upload-file "$secrets/payload" "$url/ci-smoke"
 docker exec "$container" niche writer revoke ci-writer
 [[ $(docker exec "$container" niche writer list) == '[]' ]]
@@ -128,7 +129,7 @@ printf '%s\n' "$writer_password" > "$secrets/writer"
 chmod 0444 "$secrets/writer"
 docker start "$container" >/dev/null
 wait_ready
-url="http://$(docker port "$container" 9000/tcp)/nix-cache"
+url="http://$(docker port "$container" 9000/tcp)/default"
 curl -fsS "${writer_auth[@]}" --upload-file "$secrets/payload" "$url/smoke"
 docker rm -fv "$container" >/dev/null
 container=
@@ -147,8 +148,8 @@ done
 container=$(docker run -d --publish 127.0.0.1::9000 --mount type=volume,target=/data \
   -e "NICHE_ROOT_PASSWORD=$root_password" -e "NICHE_WRITER_PASSWORD=$writer_password" "$image")
 wait_ready
-url="http://$(docker port "$container" 9000/tcp)/nix-cache"
+url="http://$(docker port "$container" 9000/tcp)/default"
 curl -fsS "${writer_auth[@]}" --upload-file "$secrets/payload" "$url/smoke"
-[[ $(docker exec "$container" niche stats) == 'nix-cache: 2 objects, 64 bytes' ]]
+[[ $(docker exec "$container" niche stats) == 'default: 2 objects, 64 bytes' ]]
 docker exec "$container" niche writer create env-writer >/dev/null
 [[ $(docker exec "$container" niche writer list) == '["env-writer"]' ]]
