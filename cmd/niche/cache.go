@@ -28,7 +28,7 @@ const (
 )
 
 func s3Client(user, password string) (*minio.Client, error) {
-	return minio.New(endpoint, &minio.Options{
+	return minio.New(siloEndpoint, &minio.Options{
 		Creds:        credentials.NewStaticV4(user, password, ""),
 		BucketLookup: minio.BucketLookupPath,
 	})
@@ -64,7 +64,7 @@ func bootstrap(ctx context.Context, rootPassword, writerPassword string, priorit
 }
 
 func adminClient(user, password string) (*madmin.AdminClient, error) {
-	return madmin.NewWithOptions(endpoint, &madmin.Options{
+	return madmin.NewWithOptions(siloEndpoint, &madmin.Options{
 		Creds: credentials.NewStaticV4(user, password, ""),
 	})
 }

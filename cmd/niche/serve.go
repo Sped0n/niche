@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -17,14 +18,15 @@ import (
 )
 
 const (
-	endpoint          = "127.0.0.1:9000"
+	publicAddress     = ":9000"
+	publicEndpoint    = "127.0.0.1" + publicAddress
+	siloEndpoint      = "127.0.0.1:9001"
 	siloDataDir       = "/data/silo"
 	stateDir          = "/data/.niche"
 	defaultRootFile   = stateDir + "/root-password"
 	defaultWriterFile = stateDir + "/writer-password"
 	rootPasswordEnv   = "NICHE_ROOT_PASSWORD"
 	writerPasswordEnv = "NICHE_WRITER_PASSWORD"
-	readyFile         = "/run/niche/ready"
 	rootUser          = "minio"
 	writerUser        = "writer"
 	startupTimeout    = time.Minute
@@ -32,15 +34,23 @@ const (
 )
 
 func serve(ctx context.Context) error {
-	if err := os.Remove(readyFile); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("clear readiness: %w", err)
+	gcMaxBytes, err := readGCMaxBytes()
+	if err != nil {
+		return err
 	}
-	defer func() { _ = os.Remove(readyFile) }()
+	lock, err := lockVolume()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	if removeErr := os.Remove(gcReportPath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+		return fmt.Errorf("clear GC report: %w", removeErr)
+	}
 
 	priority := 40
 	if value := os.Getenv("NICHE_CACHE_PRIORITY"); value != "" {
-		parsed, err := strconv.Atoi(value)
-		if err != nil || parsed < 0 {
+		parsed, parseErr := strconv.Atoi(value)
+		if parseErr != nil || parsed < 0 {
 			return errors.New("NICHE_CACHE_PRIORITY must be a non-negative integer")
 		}
 		priority = parsed
@@ -58,7 +68,7 @@ func serve(ctx context.Context) error {
 	}
 
 	serverContext, stopServer := context.WithCancelCause(ctx)
-	server := exec.CommandContext(serverContext, "silo", "server", "--address", ":9000", siloDataDir)
+	server := exec.CommandContext(serverContext, "silo", "server", "--address", siloEndpoint, "--console-address", "127.0.0.1:9002", siloDataDir)
 	// Silo needs the root password, but not niche's original password variables.
 	serverEnv := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		return strings.HasPrefix(entry, rootPasswordEnv+"=") || strings.HasPrefix(entry, writerPasswordEnv+"=")
@@ -105,21 +115,74 @@ func serve(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("bootstrap cache: %w", err)
 	}
-	if err := os.WriteFile(readyFile, nil, 0o600); err != nil {
-		return fmt.Errorf("mark cache ready: %w", err)
+	var gc *cacheGC
+	if gcMaxBytes > 0 {
+		client, clientErr := s3Client(rootUser, rootPassword)
+		if clientErr != nil {
+			return clientErr
+		}
+		checkContext, cancelCheck := context.WithTimeout(serverContext, 10*time.Second)
+		versioning, versioningErr := client.GetBucketVersioning(checkContext, bucket)
+		cancelCheck()
+		if versioningErr != nil {
+			return fmt.Errorf("check bucket versioning for GC: %w", versioningErr)
+		}
+		if versioning.Status != "" {
+			return errors.New("cache GC requires an unversioned bucket")
+		}
+		gc = &cacheGC{client: client, maxBytes: gcMaxBytes}
+	}
+	listener, err := net.Listen("tcp", publicAddress)
+	if err != nil {
+		return fmt.Errorf("listen for cache clients: %w", err)
+	}
+	frontend := &http.Server{
+		Handler:           newCacheProxy(serverContext, gc),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       time.Minute,
+		BaseContext:       func(net.Listener) context.Context { return serverContext },
+	}
+	go func() {
+		if serveErr := frontend.Serve(listener); !errors.Is(serveErr, http.ErrServerClosed) {
+			stopServer(fmt.Errorf("serve cache proxy: %w", serveErr))
+		}
+	}()
+	if gc != nil {
+		gcStopped := make(chan struct{})
+		go func() {
+			defer close(gcStopped)
+			gc.run(serverContext)
+		}()
+		defer func() { <-gcStopped }()
 	}
 	fmt.Println("niche: cache ready")
-	<-stopped
+	<-serverContext.Done()
+	_ = frontend.Close()
 	if ctx.Err() != nil {
 		return nil
 	}
 	return context.Cause(serverContext)
 }
 
+func lockVolume() (*os.File, error) {
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create state directory: %w", err)
+	}
+	file, err := os.OpenFile(filepath.Join(stateDir, "serve.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open volume lock: %w", err)
+	}
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("lock cache volume: %w", err)
+	}
+	return file, nil
+}
+
 func waitForSilo(ctx context.Context) error {
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
-	for !siloReady(ctx) {
+	for !siloReady(ctx, siloEndpoint) {
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("wait for Silo readiness: %w", ctx.Err())
@@ -129,7 +192,7 @@ func waitForSilo(ctx context.Context) error {
 	return nil
 }
 
-func siloReady(ctx context.Context) bool {
+func siloReady(ctx context.Context, endpoint string) bool {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+endpoint+"/minio/health/cluster", nil)
@@ -145,8 +208,7 @@ func siloReady(ctx context.Context) bool {
 }
 
 func cacheReady(ctx context.Context) bool {
-	_, err := os.Stat(readyFile)
-	return err == nil && siloReady(ctx)
+	return siloReady(ctx, publicEndpoint)
 }
 
 func loadPassword(envName, defaultPath string, generateIfMissing bool) (string, error) {

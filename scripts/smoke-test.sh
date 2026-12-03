@@ -30,12 +30,12 @@ wait_ready() {
 }
 
 status_code=0
-status_output=$(docker run --rm --network none "$image" status --quiet 2>&1) || status_code=$?
+status_output=$(docker run --rm --network none "$image" healthcheck --quiet 2>&1) || status_code=$?
 [[ "$status_code" == 1 && -z "$status_output" ]]
 
 container=$(docker run -d --network none --mount type=volume,target=/data "$image")
 wait_ready
-status_output=$(docker exec "$container" niche status --quiet 2>&1)
+status_output=$(docker exec "$container" niche healthcheck --quiet 2>&1)
 [[ -z "$status_output" ]]
 [[ $(docker exec "$container" niche stats) == 'nix-cache: 1 objects, 51 bytes' ]]
 [[ $(docker exec "$container" niche writer list) == '[]' ]]

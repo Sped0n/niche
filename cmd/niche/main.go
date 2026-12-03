@@ -11,14 +11,14 @@ import (
 	"time"
 )
 
-var errQuietStatus = errors.New("cache is not ready")
+var errQuietHealthcheck = errors.New("cache is not ready")
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := run(ctx, os.Args[1:])
 	stop()
 	if err != nil {
-		if !errors.Is(err, errQuietStatus) {
+		if !errors.Is(err, errQuietHealthcheck) {
 			fmt.Fprintf(os.Stderr, "niche: %v\n", err)
 		}
 		os.Exit(1)
@@ -34,7 +34,7 @@ func run(ctx context.Context, args []string) error {
 	var action func(context.Context) error
 	switch command {
 	case "--help", "-h":
-		fmt.Println("Usage: niche serve | status [--quiet] | stats | writer <create|list|revoke>")
+		fmt.Println("Usage: niche serve | healthcheck [--quiet] | stats | writer <create|list|revoke>")
 		return nil
 	case "writer":
 		return writerCommand(ctx, args)
@@ -42,9 +42,9 @@ func run(ctx context.Context, args []string) error {
 		action = serve
 	case "stats":
 		action = printStats
-	case "status":
-		quiet := flags.Bool("quiet", false, "only report status through the exit code")
-		action = func(ctx context.Context) error { return printStatus(ctx, *quiet) }
+	case "healthcheck":
+		quiet := flags.Bool("quiet", false, "report readiness through the exit code only")
+		action = func(ctx context.Context) error { return checkHealth(ctx, *quiet) }
 	default:
 		return fmt.Errorf("unknown command %q; see niche --help", command)
 	}
@@ -61,10 +61,10 @@ func run(ctx context.Context, args []string) error {
 	return action(ctx)
 }
 
-func printStatus(ctx context.Context, quiet bool) error {
+func checkHealth(ctx context.Context, quiet bool) error {
 	if !cacheReady(ctx) {
 		if quiet {
-			return errQuietStatus
+			return errQuietHealthcheck
 		}
 		return errors.New("cache is not ready")
 	}
@@ -93,5 +93,5 @@ func printStats(ctx context.Context) error {
 		return err
 	}
 	fmt.Printf("%s: %d objects, %d bytes\n", bucket, objects, size)
-	return nil
+	return printGCReport()
 }

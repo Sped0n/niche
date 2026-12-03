@@ -23,6 +23,6 @@ ENV HOME=/run/niche PATH=/usr/local/bin
 USER 10001:10001
 EXPOSE 9000
 HEALTHCHECK --interval=10s --timeout=3s --start-period=60s \
-    CMD ["/usr/local/bin/niche", "status", "--quiet"]
+    CMD ["/usr/local/bin/niche", "healthcheck", "--quiet"]
 ENTRYPOINT ["/usr/local/bin/niche"]
 CMD ["serve"]

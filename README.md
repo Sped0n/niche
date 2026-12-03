@@ -6,19 +6,20 @@ Self-hosted Nix binary cache powered by [Pigsty Silo](https://github.com/pgsty/s
 
 ```sh
 docker compose up --build -d
-docker compose exec niche niche status
+docker compose exec niche niche healthcheck
 ```
 
 - Prebuilt image: `ghcr.io/sped0n/niche:latest` or `ghcr.io/sped0n/niche:<commit>`. Replace `image:` and remove `build: .` in [`compose.yml`](compose.yml).
-- Local endpoint: `http://localhost:9000/nix-cache`. Remote endpoint: `https://<host>/nix-cache` behind a reverse proxy.
+- Reader URL: `http://localhost:9000/nix-cache` or `https://<host>/nix-cache` behind a reverse proxy.
+- Publisher URL: `s3://nix-cache?endpoint=localhost:9000&scheme=http`. Use S3 writer credentials and HTTPS for remote uploads.
 - Data volume: `/data`. Bind mounts require write access for UID and GID `10001`.
 - Nix clients: add the endpoint to `extra-substituters` and the public signing key to `extra-trusted-public-keys`.
 - Publishers: sign store paths before upload. Keep the private signing key on the publisher.
 
 | Command | Result |
 | --- | --- |
-| `docker compose exec niche niche status` | Cache readiness |
-| `docker compose exec niche niche stats` | Object count and total object bytes, not disk usage |
+| `docker compose exec niche niche healthcheck` | Cache readiness |
+| `docker compose exec niche niche stats` | Object count, total object bytes, and the last GC pass if enabled |
 | `docker compose exec niche niche writer create ci-runner` | Access key and secret as JSON. The secret is shown once. |
 | `docker compose exec niche niche writer list` | Access key IDs as JSON |
 | `docker compose exec niche niche writer revoke ci-runner` | Revokes the key without deleting objects |
@@ -28,6 +29,7 @@ Writer keys allow uploads, not deletions. Key rotation: create a new key, verify
 | Optional variable | Value |
 | --- | --- |
 | `NICHE_CACHE_PRIORITY` | Advertised cache priority. Default: `40`. |
+| `NICHE_CACHE_MAX_GIB` | Start GC above this size and target 90% of it. Default: `0`, disabled. |
 | `NICHE_ROOT_PASSWORD` | `minio` password |
 | `NICHE_ROOT_PASSWORD_FILE` | Path to the `minio` password file |
 | `NICHE_WRITER_PASSWORD` | `writer` password |
@@ -37,3 +39,5 @@ Writer keys allow uploads, not deletions. Key rotation: create a new key, verify
 - Password sources: at most one non-empty variable per account.
 - Password files: password only, readable by UID `10001`.
 - Direct password variables: visible in `docker inspect`.
+
+GC requires an unversioned bucket. The size limit is a target, not a quota. Passes run 10 minutes apart. GC protects entries less than one hour old and waits one hour after the last reference is gone before deleting a NAR. A sweep can return HTTP 503 to uploads; downloads stay available. With GC enabled, publish the NAR before its `.narinfo` and upload metadata with a plain S3 `PutObject`.
