@@ -38,11 +38,23 @@ func serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	lock, err := lockVolume()
+	if mkdirErr := os.MkdirAll(stateDir, 0o700); mkdirErr != nil {
+		return fmt.Errorf("create state directory: %w", mkdirErr)
+	}
+	stateLock, err := lockPath(filepath.Join(stateDir, "serve.lock"), os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = lock.Close() }()
+	defer func() { _ = stateLock.Close() }()
+	if mkdirErr := os.MkdirAll(siloDataDir, 0o700); mkdirErr != nil {
+		return fmt.Errorf("create Silo data directory: %w", mkdirErr)
+	}
+	// Separate mounts can otherwise let two instances share a cache with different state.
+	cacheLock, err := lockPath(siloDataDir, os.O_RDONLY)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = cacheLock.Close() }()
 	if removeErr := os.Remove(gcReportPath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
 		return fmt.Errorf("clear GC report: %w", removeErr)
 	}
@@ -63,8 +75,9 @@ func serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if mkdirErr := os.MkdirAll(siloDataDir, 0o700); mkdirErr != nil {
-		return fmt.Errorf("create Silo data directory: %w", mkdirErr)
+	restoreIAM, err := prepareIAMRestore()
+	if err != nil {
+		return err
 	}
 
 	serverContext, stopServer := context.WithCancelCause(ctx)
@@ -103,7 +116,7 @@ func serve(ctx context.Context) error {
 	startupContext, cancelStartup := context.WithTimeout(serverContext, startupTimeout)
 	err = waitForSilo(startupContext)
 	if err == nil {
-		err = bootstrap(startupContext, rootPassword, writerPassword, priority)
+		err = initializeCache(startupContext, rootPassword, writerPassword, priority, restoreIAM)
 	}
 	cancelStartup()
 	if ctx.Err() != nil {
@@ -164,17 +177,14 @@ func serve(ctx context.Context) error {
 	return context.Cause(serverContext)
 }
 
-func lockVolume() (*os.File, error) {
-	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		return nil, fmt.Errorf("create state directory: %w", err)
-	}
-	file, err := os.OpenFile(filepath.Join(stateDir, "serve.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+func lockPath(path string, flags int) (*os.File, error) {
+	file, err := os.OpenFile(path, flags, 0o600)
 	if err != nil {
-		return nil, fmt.Errorf("open volume lock: %w", err)
+		return nil, fmt.Errorf("open lock path %s: %w", path, err)
 	}
 	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = file.Close()
-		return nil, fmt.Errorf("lock cache volume: %w", err)
+		return nil, fmt.Errorf("lock %s: %w", path, err)
 	}
 	return file, nil
 }

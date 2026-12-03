@@ -8,7 +8,7 @@ ARG TARGETOS
 ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/niche ./cmd/niche
-RUN install -d -m 0700 /out/data /out/run
+RUN install -d -m 0700 /out/data /out/data/silo /out/data/.niche /out/run
 
 FROM scratch
 

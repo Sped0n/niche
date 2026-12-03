@@ -8,12 +8,14 @@ secrets=$(mktemp -d "$workdir/smoke.XXXXXX")
 root_password='root /:@#%+! test'
 writer_password='writer /:@#%+! test'
 container=
+state_volume=
 cleanup() {
   local result=$?
   if [[ -n "$container" ]]; then
     if ((result != 0)); then docker logs "$container" >&2 || true; fi
     docker rm -fv "$container" >/dev/null || true
   fi
+  if [[ -n "$state_volume" ]]; then docker volume rm "$state_volume" >/dev/null || true; fi
   rm -rf -- "$secrets"
 }
 trap cleanup EXIT
@@ -33,17 +35,41 @@ status_code=0
 status_output=$(docker run --rm --network none "$image" healthcheck --quiet 2>&1) || status_code=$?
 [[ "$status_code" == 1 && -z "$status_output" ]]
 
-container=$(docker run -d --network none --mount type=volume,target=/data "$image")
-wait_ready
+state_volume=$(docker volume create "niche-${secrets##*/}")
+state_mount=(--mount "type=volume,src=$state_volume,target=/data/.niche")
+start_with_state() {
+  container=$(docker run -d --publish 127.0.0.1::9000 "${state_mount[@]}" --mount type=volume,target=/data/silo "$image")
+  wait_ready
+  url="http://$(docker port "$container" 9000/tcp)/nix-cache"
+}
+
+start_with_state
 status_output=$(docker exec "$container" niche healthcheck --quiet 2>&1)
 [[ -z "$status_output" ]]
 [[ $(docker exec "$container" niche stats) == 'nix-cache: 1 objects, 51 bytes' ]]
 [[ $(docker exec "$container" niche writer list) == '[]' ]]
-docker exec "$container" niche writer create fresh-writer >/dev/null
-[[ $(docker exec "$container" niche writer list) == '["fresh-writer"]' ]]
+created=$(docker exec "$container" niche writer create fresh-writer)
+retired=$(docker exec "$container" niche writer create retired-writer)
+fresh_auth=(--aws-sigv4 'aws:amz:us-east-1:s3' --user "fresh-writer:$(jq -er '.secretKey' <<< "$created")")
+retired_auth=(--aws-sigv4 'aws:amz:us-east-1:s3' --user "retired-writer:$(jq -er '.secretKey' <<< "$retired")")
+printf '%s\n' 'test payload' > "$secrets/payload"
+curl -fsS "${fresh_auth[@]}" --upload-file "$secrets/payload" "$url/before-move"
+curl -fsS "${retired_auth[@]}" --upload-file "$secrets/payload" "$url/before-move"
+docker exec "$container" niche writer revoke retired-writer
 docker stop "$container" >/dev/null
 [[ $(docker inspect --format '{{.State.ExitCode}}' "$container") == 0 ]]
 docker rm -v "$container" >/dev/null
+container=
+
+# Reuse only the backed-up state. Neither cache objects nor revoked keys should return.
+start_with_state
+[[ $(docker exec "$container" niche stats) == 'nix-cache: 1 objects, 51 bytes' ]]
+[[ $(docker exec "$container" niche writer list) == '["fresh-writer"]' ]]
+[[ $(curl -sS -o /dev/null -w '%{http_code}' "$url/before-move") == 404 ]]
+[[ $(curl -sS -o /dev/null -w '%{http_code}' "${retired_auth[@]}" --upload-file "$secrets/payload" "$url/retired") == 403 ]]
+curl -fsS "${fresh_auth[@]}" --upload-file "$secrets/payload" "$url/after-move"
+[[ $(curl -fsS "$url/after-move") == 'test payload' ]]
+docker rm -fv "$container" >/dev/null
 container=
 
 printf '%s
@@ -57,7 +83,6 @@ wait_ready
 url="http://$(docker port "$container" 9000/tcp)/nix-cache"
 writer_auth=(--aws-sigv4 'aws:amz:us-east-1:s3' --user "writer:$writer_password")
 [[ $(curl -fsS "$url/nix-cache-info") == *'Priority: 40' ]]
-printf '%s\n' 'test payload' > "$secrets/payload"
 curl -fsS "${writer_auth[@]}" --upload-file "$secrets/payload" "$url/smoke"
 [[ $(curl -fsS "$url/smoke") == 'test payload' ]]
 [[ $(curl -sS -o /dev/null -w '%{http_code}' "$url?list-type=2") == 403 ]]

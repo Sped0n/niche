@@ -34,7 +34,16 @@ func s3Client(user, password string) (*minio.Client, error) {
 	})
 }
 
-func bootstrap(ctx context.Context, rootPassword, writerPassword string, priority int) error {
+func initializeCache(ctx context.Context, rootPassword, writerPassword string, priority int, restoreIAM bool) error {
+	admin, err := adminClient(rootUser, rootPassword)
+	if err != nil {
+		return err
+	}
+	if restoreIAM {
+		if importErr := importIAMSnapshot(ctx, admin); importErr != nil {
+			return importErr
+		}
+	}
 	client, err := s3Client(rootUser, rootPassword)
 	if err != nil {
 		return err
@@ -54,11 +63,17 @@ func bootstrap(ctx context.Context, rootPassword, writerPassword string, priorit
 	}); err != nil {
 		return fmt.Errorf("write %s: %w", cacheInfoKey, err)
 	}
-	if err := configureWriter(ctx, rootPassword, writerPassword); err != nil {
+	if err := configureWriter(ctx, admin, writerPassword); err != nil {
 		return err
 	}
 	if err := client.SetBucketPolicy(ctx, bucket, publicPolicy); err != nil {
 		return fmt.Errorf("allow anonymous cache reads: %w", err)
+	}
+	if err := saveIAMSnapshot(ctx, admin); err != nil {
+		return err
+	}
+	if restoreIAM {
+		return removeIAMMarker(iamRestorePath)
 	}
 	return nil
 }
@@ -69,11 +84,7 @@ func adminClient(user, password string) (*madmin.AdminClient, error) {
 	})
 }
 
-func configureWriter(ctx context.Context, rootPassword, writerPassword string) error {
-	admin, err := adminClient(rootUser, rootPassword)
-	if err != nil {
-		return err
-	}
+func configureWriter(ctx context.Context, admin *madmin.AdminClient, writerPassword string) error {
 	if _, lookupErr := admin.GetUserInfo(ctx, writerUser); lookupErr != nil {
 		if madmin.ToErrorResponse(lookupErr).Code != "XMinioAdminNoSuchUser" {
 			return fmt.Errorf("check writer account: %w", lookupErr)
@@ -85,7 +96,7 @@ func configureWriter(ctx context.Context, rootPassword, writerPassword string) e
 	if policyErr := admin.AddCannedPolicy(ctx, writerPolicy, []byte(writerPolicyDocument)); policyErr != nil {
 		return fmt.Errorf("save writer policy: %w", policyErr)
 	}
-	_, err = admin.AttachPolicy(ctx, madmin.PolicyAssociationReq{
+	_, err := admin.AttachPolicy(ctx, madmin.PolicyAssociationReq{
 		User: writerUser, Policies: []string{writerPolicy},
 	})
 	if err != nil && madmin.ToErrorResponse(err).Code != "XMinioAdminPolicyChangeAlreadyApplied" {
