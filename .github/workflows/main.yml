@@ -82,10 +82,8 @@ jobs:
           cache-from: type=gha,scope=niche-amd64
           cache-to: type=gha,mode=max,scope=niche-amd64
 
-      - name: Smoke-test the image
-        run: |
-          bash scripts/smoke-test.sh
-          bash scripts/gc-test.sh
+      - name: Test the image
+        run: nix develop -c python3 -m unittest discover -s tests -t . -v
 
   image:
     needs: check

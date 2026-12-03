@@ -26,7 +26,7 @@ var (
 
 type orphanKeyContext struct{}
 
-func newCacheProxy(serverContext context.Context, gc *cacheGC) http.Handler {
+func newCacheProxy(serverContext context.Context, gc *cacheGC, trustedKey *narInfoSigningKey) http.Handler {
 	backend := &url.URL{Scheme: "http", Host: siloEndpoint}
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(request *httputil.ProxyRequest) {
@@ -40,27 +40,29 @@ func newCacheProxy(serverContext context.Context, gc *cacheGC) http.Handler {
 			}
 		},
 	}
-	if gc == nil {
+	if gc == nil && trustedKey == nil {
 		return proxy
 	}
-	proxy.ModifyResponse = func(response *http.Response) error {
-		if response.StatusCode < 300 || response.StatusCode >= 500 {
-			gc.invalidateOrphan(response.Request)
+	if gc != nil {
+		proxy.ModifyResponse = func(response *http.Response) error {
+			if response.StatusCode < 300 || response.StatusCode >= 500 {
+				gc.invalidateOrphan(response.Request)
+			}
+			return nil
 		}
-		return nil
-	}
-	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
-		// A lost upstream response cannot prove the write did not commit.
-		gc.invalidateOrphan(r)
-		log.Printf("cache proxy: %v", err)
-		w.WriteHeader(http.StatusBadGateway)
+		proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+			// A lost upstream response cannot prove the write did not commit.
+			gc.invalidateOrphan(r)
+			log.Printf("cache proxy: %v", err)
+			w.WriteHeader(http.StatusBadGateway)
+		}
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			proxy.ServeHTTP(w, r)
 			return
 		}
-		gc.proxyWrite(serverContext, proxy, w, r)
+		proxyCacheWrite(serverContext, gc, trustedKey, proxy, w, r)
 	})
 }
 
@@ -102,17 +104,17 @@ func narInfoURL(body []byte) (string, error) {
 	return nar, nil
 }
 
-func (gc *cacheGC) proxyWrite(serverContext context.Context, proxy http.Handler, w http.ResponseWriter, r *http.Request) {
+func proxyCacheWrite(serverContext context.Context, gc *cacheGC, trustedKey *narInfoSigningKey, proxy http.Handler, w http.ResponseWriter, r *http.Request) {
 	key, inBucket := strings.CutPrefix(r.URL.Path, "/"+bucket+"/")
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil || !inBucket || !validCacheKey(key) || r.URL.EscapedPath() != r.URL.Path || key == cacheInfoKey {
-		http.Error(w, "unsupported cache write with GC enabled", http.StatusBadRequest)
+		http.Error(w, "unsupported cache write", http.StatusBadRequest)
 		return
 	}
 	// Presigning controls authentication, not which S3 operation is requested.
 	for name := range r.Header {
 		if strings.HasPrefix(strings.ToLower(name), "x-minio-") {
-			http.Error(w, "Silo-specific writes are unavailable with GC enabled", http.StatusBadRequest)
+			http.Error(w, "Silo-specific writes are unsupported", http.StatusBadRequest)
 			return
 		}
 	}
@@ -124,16 +126,36 @@ func (gc *cacheGC) proxyWrite(serverContext context.Context, proxy http.Handler,
 	}
 	narInfo := strings.HasSuffix(key, ".narinfo")
 	if (narInfo && !isNarInfoKey(key)) || !supportedWrite(r.Method, query, narInfo) {
-		http.Error(w, "unsupported cache write with GC enabled", http.StatusMethodNotAllowed)
+		http.Error(w, "unsupported cache write", http.StatusMethodNotAllowed)
 		return
 	}
 	var nar string
 	if narInfo {
-		nar = readNarInfoUpload(r, w)
-		if nar == "" {
+		body := readNarInfoUpload(r, w)
+		if body == nil {
+			return
+		}
+		nar, err = narInfoURL(body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if trustedKey != nil && !trustedKey.verifies(key, body) {
+			http.Error(w, "narinfo requires a valid signature from NICHE_TRUSTED_PUBLIC_KEY", http.StatusForbidden)
 			return
 		}
 	}
+	if gc == nil {
+		proxy.ServeHTTP(w, r)
+		return
+	}
+	if !narInfo && narKeyPattern.MatchString(key) {
+		nar = key
+	}
+	gc.proxyWrite(serverContext, proxy, w, r, nar, narInfo)
+}
+
+func (gc *cacheGC) proxyWrite(serverContext context.Context, proxy http.Handler, w http.ResponseWriter, r *http.Request, nar string, narInfo bool) {
 	if !gc.writes.TryRLock() {
 		w.Header().Set("Retry-After", "1")
 		http.Error(w, "cache GC in progress; retry the upload", http.StatusServiceUnavailable)
@@ -150,8 +172,6 @@ func (gc *cacheGC) proxyWrite(serverContext context.Context, proxy http.Handler,
 			}
 			return
 		}
-	} else if narKeyPattern.MatchString(key) {
-		nar = key
 	}
 	// A disconnected client must not release the lock while Silo can still commit its write.
 	upstreamContext := serverContext
@@ -185,11 +205,11 @@ func supportedWrite(method string, query url.Values, narInfo bool) bool {
 	}
 }
 
-func readNarInfoUpload(r *http.Request, w http.ResponseWriter) string {
+func readNarInfoUpload(r *http.Request, w http.ResponseWriter) []byte {
 	if r.Header.Get("X-Amz-Copy-Source") != "" || r.Header.Get("Content-Encoding") != "" ||
 		strings.HasPrefix(r.Header.Get("X-Amz-Content-Sha256"), "STREAMING-") {
 		http.Error(w, "narinfo requires a plain S3 PutObject", http.StatusBadRequest)
-		return ""
+		return nil
 	}
 	controller := http.NewResponseController(w)
 	_ = controller.SetReadDeadline(time.Now().Add(15 * time.Second))
@@ -197,14 +217,9 @@ func readNarInfoUpload(r *http.Request, w http.ResponseWriter) string {
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxNarInfoBytes+1))
 	if err != nil || len(body) > maxNarInfoBytes {
 		http.Error(w, "cannot read narinfo or narinfo exceeds 1 MiB", http.StatusBadRequest)
-		return ""
-	}
-	nar, err := narInfoURL(body)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return ""
+		return nil
 	}
 	_ = r.Body.Close()
 	r.Body = io.NopCloser(bytes.NewReader(body))
-	return nar
+	return body
 }

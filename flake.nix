@@ -44,6 +44,7 @@
               nixfmt
               prek
               actionlint
+              python3
             ];
           };
         }

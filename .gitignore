@@ -1,3 +1,4 @@
 /.direnv/
 /niche
 /secrets/
+__pycache__/

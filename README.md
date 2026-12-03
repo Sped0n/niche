@@ -29,6 +29,7 @@ Writer keys allow uploads, not deletions. Key rotation: create a new key, verify
 | Optional variable | Value |
 | --- | --- |
 | `PUID`, `PGID` | Non-root UID and GID. Default: `10001:10001`. For automatic ownership setup, do not set Compose's `user:`. |
+| `NICHE_TRUSTED_PUBLIC_KEY` | One Nix public key (`name:base64`). Require a valid signature on each `.narinfo` upload. Default: unset. |
 | `NICHE_CACHE_PRIORITY` | Advertised cache priority. Default: `40`. |
 | `NICHE_CACHE_MAX_GIB` | Start GC above this size and target 90% of it. Default: `0`, disabled. |
 | `NICHE_ROOT_PASSWORD` | `minio` password |
@@ -41,4 +42,6 @@ Writer keys allow uploads, not deletions. Key rotation: create a new key, verify
 - Password files: password only, readable by the configured UID.
 - Direct password variables: visible in `docker inspect`.
 
-GC requires an unversioned bucket. The size limit is a target, not a quota. Passes run 10 minutes apart. GC protects entries less than one hour old and waits one hour after the last reference is gone before deleting a NAR. A sweep can return HTTP 503 to uploads; downloads stay available. With GC enabled, publish the NAR before its `.narinfo` and upload metadata with a plain S3 `PutObject`.
+GC requires an unversioned bucket. The size limit is a target, not a quota. Passes run 10 minutes apart. GC protects entries less than one hour old and waits one hour after the last reference is gone before deleting a NAR. A sweep can return HTTP 503 to uploads; downloads stay available. With GC enabled, publish the NAR before its `.narinfo`.
+
+With GC or signature enforcement enabled, upload `.narinfo` with a plain S3 `PutObject`. Signature enforcement applies only to new uploads and can leave unreferenced NARs when metadata is rejected.

@@ -38,6 +38,10 @@ func serve(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	trustedKey, err := parseTrustedPublicKey(os.Getenv("NICHE_TRUSTED_PUBLIC_KEY"))
+	if err != nil {
+		return err
+	}
 	if mkdirErr := os.MkdirAll(stateDir, 0o700); mkdirErr != nil {
 		return fmt.Errorf("create state directory: %w", mkdirErr)
 	}
@@ -150,7 +154,7 @@ func serve(ctx context.Context) error {
 		return fmt.Errorf("listen for cache clients: %w", err)
 	}
 	frontend := &http.Server{
-		Handler:           newCacheProxy(serverContext, gc),
+		Handler:           newCacheProxy(serverContext, gc, trustedKey),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       time.Minute,
 		BaseContext:       func(net.Listener) context.Context { return serverContext },

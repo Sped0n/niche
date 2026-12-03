@@ -16,7 +16,7 @@ import (
 func TestGarbageCollection(t *testing.T) {
 	endpoint := os.Getenv("NICHE_GC_TEST_ENDPOINT")
 	if endpoint == "" {
-		t.Skip("run scripts/gc-test.sh to start a disposable Silo instance")
+		t.Skip("run python3 -m unittest tests.test_gc to start a disposable Silo instance")
 	}
 	host, _, err := net.SplitHostPort(endpoint)
 	password := os.Getenv("NICHE_GC_TEST_PASSWORD")
