@@ -35,10 +35,13 @@ status_code=0
 status_output=$(docker run --rm --network none "$image" healthcheck --quiet 2>&1) || status_code=$?
 [[ "$status_code" == 1 && -z "$status_output" ]]
 
+# A fresh volume must start under custom IDs without being prepared on the host.
+puid=12345 pgid=23456
 state_volume=$(docker volume create "niche-${secrets##*/}")
 state_mount=(--mount "type=volume,src=$state_volume,target=/data/.niche")
 start_with_state() {
-  container=$(docker run -d --publish 127.0.0.1::9000 "${state_mount[@]}" --mount type=volume,target=/data/silo "$image")
+  container=$(docker run -d --publish 127.0.0.1::9000 -e "PUID=$puid" -e "PGID=$pgid" \
+    "${state_mount[@]}" --mount type=volume,target=/data/silo "$image")
   wait_ready
   url="http://$(docker port "$container" 9000/tcp)/default"
 }
@@ -56,10 +59,17 @@ printf '%s\n' 'test payload' > "$secrets/payload"
 curl -fsS "${fresh_auth[@]}" --upload-file "$secrets/payload" "$url/before-move"
 curl -fsS "${retired_auth[@]}" --upload-file "$secrets/payload" "$url/before-move"
 docker exec "$container" niche writer revoke retired-writer
+archive_owner=$(docker cp "$container:/data/.niche/iam.zip" - | tar --numeric-owner -tvf - | awk '{print $2}')
+[[ "$archive_owner" == "$puid/$pgid" ]]
 docker stop "$container" >/dev/null
 [[ $(docker inspect --format '{{.State.ExitCode}}' "$container") == 0 ]]
 docker rm -v "$container" >/dev/null
 container=
+
+status_code=0
+status_output=$(docker run --rm --network none -e "PUID=$((puid + 1))" -e "PGID=$pgid" \
+  "${state_mount[@]}" "$image" 2>&1) || status_code=$?
+[[ "$status_code" == 1 && "$status_output" == *'/data/.niche: not empty'* ]]
 
 # Reuse only the backed-up state. Neither cache objects nor revoked keys should return.
 start_with_state

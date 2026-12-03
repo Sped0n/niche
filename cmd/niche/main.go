@@ -37,6 +37,9 @@ func run(ctx context.Context, args []string) error {
 		fmt.Println("Usage: niche serve | healthcheck [--quiet] | stats | writer <create|list|revoke>")
 		return nil
 	case "writer":
+		if err := applyProcessIdentity(false); err != nil {
+			return err
+		}
 		return writerCommand(ctx, args)
 	case "serve":
 		action = serve
@@ -58,6 +61,9 @@ func run(ctx context.Context, args []string) error {
 		return fmt.Errorf("unexpected arguments to %s", command)
 	}
 
+	if err := applyProcessIdentity(command == "serve"); err != nil {
+		return err
+	}
 	return action(ctx)
 }
 

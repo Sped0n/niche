@@ -8,7 +8,7 @@ ARG TARGETOS
 ARG TARGETARCH
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/niche ./cmd/niche
-RUN install -d -m 0700 /out/data /out/data/silo /out/data/.niche /out/run
+RUN install -d -m 0711 /out/data && install -d -m 0700 /out/data/silo /out/data/.niche /out/run
 
 FROM scratch
 
@@ -20,7 +20,7 @@ COPY --from=build --chown=10001:10001 /out/data/ /data/
 COPY --from=build --chown=10001:10001 /out/run/ /run/niche/
 
 ENV HOME=/run/niche PATH=/usr/local/bin
-USER 10001:10001
+USER 0:0
 EXPOSE 9000
 HEALTHCHECK --interval=10s --timeout=3s --start-period=60s \
     CMD ["/usr/local/bin/niche", "healthcheck", "--quiet"]

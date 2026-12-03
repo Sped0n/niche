@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	gcReportPath = "/run/niche/gc.json"
+	gcReportPath = runtimeDir + "/gc.json"
 	gcInterval   = 10 * time.Minute
 	gcGrace      = time.Hour
 )
