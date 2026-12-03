@@ -1,6 +1,6 @@
 module github.com/spedon/niche
 
-go 1.26.0
+go 1.26.11
 
 require (
 	github.com/minio/madmin-go/v3 v3.0.110
