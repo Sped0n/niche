@@ -9,7 +9,7 @@ docker compose up --build -d
 docker compose exec niche niche status
 ```
 
-- Prebuilt image: `ghcr.io/sped0n/niche:latest` or `ghcr.io/sped0n/niche:sha-<commit>`. Replace `image:` and remove `build: .` in [`compose.yml`](compose.yml).
+- Prebuilt image: `ghcr.io/sped0n/niche:latest` or `ghcr.io/sped0n/niche:<commit>`. Replace `image:` and remove `build: .` in [`compose.yml`](compose.yml).
 - Local endpoint: `http://localhost:9000/nix-cache`. Remote endpoint: `https://<host>/nix-cache` behind a reverse proxy.
 - Data volume: `/data`. Bind mounts require write access for UID and GID `10001`.
 - Nix clients: add the endpoint to `extra-substituters` and the public signing key to `extra-trusted-public-keys`.

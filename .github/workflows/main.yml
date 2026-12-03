@@ -21,8 +21,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - &setup-nix
-        name: Set up Nix
+      - name: Set up Nix
         uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
         with:
           extra_nix_config: |
@@ -62,17 +61,41 @@ jobs:
       - name: Run prek checks
         run: nix develop --profile "$RUNNER_TEMP/niche-dev-shell" -c prek run --all-files
 
-      - &save-nix-store
-        name: Save Nix store
+      - name: Save Nix store
         if: steps.nix-cache.outputs.hit-primary-key != 'true'
         uses: nix-community/cache-nix-action/save@7df957e333c1e5da7721f60227dbba6d06080569 # v7
         with:
           primary-key: ${{ steps.nix-cache.outputs.primary-key }}
           gc-max-store-size: 1024M
 
+      - &setup-buildx
+        name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build the amd64 test image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          tags: niche:local
+          load: true
+          cache-from: type=gha,scope=niche-amd64
+          cache-to: type=gha,mode=max,scope=niche-amd64
+
+      - name: Smoke-test the image
+        run: bash tests/smoke.sh
+
   image:
     needs: check
+    if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      name: ${{ matrix.arch == 'amd64' && steps.image-name.outputs.name || '' }}
+      amd64: ${{ steps.digest.outputs.amd64 }}
+      arm64: ${{ steps.digest.outputs.arm64 }}
     strategy:
       matrix:
         include:
@@ -86,99 +109,54 @@ jobs:
         with:
           persist-credentials: false
 
-      - *setup-nix
+      - *setup-buildx
 
-      - &restore-nix-tools
-        name: Restore Nix store
-        id: nix-cache
-        uses: nix-community/cache-nix-action/restore@7df957e333c1e5da7721f60227dbba6d06080569 # v7
-        with:
-          primary-key: nix-store-skopeo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('flake.lock') }}
-          restore-prefixes-first-match: nix-store-skopeo-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - name: Build the image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          platforms: linux/${{ matrix.arch }}
-          outputs: type=oci,dest=${{ runner.temp }}/niche-${{ matrix.arch }}.oci.tar
-          labels: |
-            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: type=gha,scope=niche-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=niche-${{ matrix.arch }}
-
-      - name: Test the Docker image
-        env:
-          ARCH: ${{ matrix.arch }}
-        run: |
-          nix shell --inputs-from . nixpkgs#skopeo -c skopeo --insecure-policy --tmpdir "$RUNNER_TEMP" \
-            copy "oci-archive:$RUNNER_TEMP/niche-$ARCH.oci.tar" docker-daemon:niche:local
-          bash tests/smoke.sh
-
-      - *save-nix-store
-
-      - name: Store the tested image for publishing
-        if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: niche-image-${{ matrix.arch }}
-          path: ${{ runner.temp }}/niche-${{ matrix.arch }}.oci.tar
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 1
-
-  publish:
-    needs: image
-    if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - *setup-nix
-
-      - *restore-nix-tools
-
-      - name: Download the tested images
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: niche-image-*
-          merge-multiple: true
-          path: ${{ runner.temp }}
-
-      - name: Log in to GHCR
+      - &login-ghcr
+        name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Publish the tested images
-        shell: bash
+      - name: Resolve image name
+        id: image-name
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=${{ steps.image-name.outputs.name }},push-by-digest=true,name-canonical=true,push=true
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=niche-${{ matrix.arch }}
+          cache-to: ${{ matrix.arch == 'arm64' && 'type=gha,mode=max,scope=niche-arm64' || '' }}
+
+      - name: Record image digest
+        id: digest
+        env:
+          ARCH: ${{ matrix.arch }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: echo "$ARCH=$DIGEST" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - *login-ghcr
+
+      - name: Publish the multi-platform image
+        env:
+          IMAGE: ${{ needs.image.outputs.name }}
+          AMD64_DIGEST: ${{ needs.image.outputs.amd64 }}
+          ARM64_DIGEST: ${{ needs.image.outputs.arm64 }}
         run: |
-          image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          revision="$image:sha-$GITHUB_SHA"
-          authfile="${DOCKER_CONFIG:-$HOME/.docker}/config.json"
-          for arch in amd64 arm64; do
-            test -s "$RUNNER_TEMP/niche-$arch.oci.tar"
-          done
-          skopeo=$(nix shell --inputs-from . nixpkgs#skopeo -c sh -c 'command -v skopeo')
-          refs=()
-          for arch in amd64 arm64; do
-            archive="oci-archive:$RUNNER_TEMP/niche-$arch.oci.tar"
-            digest=$("$skopeo" --tmpdir "$RUNNER_TEMP" inspect --raw "$archive" | sha256sum | cut -d ' ' -f 1)
-            ref="$image@sha256:$digest"
-            "$skopeo" --insecure-policy --tmpdir "$RUNNER_TEMP" \
-              copy --all --preserve-digests --dest-authfile "$authfile" "$archive" "docker://$ref"
-            refs+=("$ref")
-          done
-          docker buildx imagetools create --tag "$revision" --tag "$image:latest" "${refs[@]}"
+          docker buildx imagetools create --tag "$IMAGE:$GITHUB_SHA" --tag "$IMAGE:latest" \
+            "$IMAGE@$AMD64_DIGEST" "$IMAGE@$ARM64_DIGEST"
