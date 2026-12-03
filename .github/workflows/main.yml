@@ -83,7 +83,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=niche-amd64
 
       - name: Smoke-test the image
-        run: bash tests/smoke.sh
+        run: bash scripts/smoke-test.sh
 
   image:
     needs: check
