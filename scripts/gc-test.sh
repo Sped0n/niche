@@ -65,7 +65,7 @@ status_is 404 "$url/missing.narinfo"
 printf 'URL: https://example.invalid/payload.nar\n' > "$fixture/invalid-info"
 status_is 400 "${writer_auth[@]}" --upload-file "$fixture/invalid-info" "$url/invalid.narinfo"
 status_is 404 "$url/invalid.narinfo"
-docker exec "$container" niche stats | rg -q '^GC '
+docker exec "$container" niche stats | grep '^GC ' >/dev/null
 docker rm -fv "$container" >/dev/null
 container=
 
