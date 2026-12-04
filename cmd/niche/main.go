@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 )
 
 var errQuietHealthcheck = errors.New("cache is not ready")
@@ -78,26 +77,4 @@ func checkHealth(ctx context.Context, quiet bool) error {
 		fmt.Println("ready")
 	}
 	return nil
-}
-
-func printStats(ctx context.Context) error {
-	if !cacheReady(ctx) {
-		return errors.New("cache is not ready")
-	}
-	password, err := loadPassword(rootPasswordEnv, defaultRootFile, false)
-	if err != nil {
-		return err
-	}
-	client, err := s3Client(rootUser, password)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	objects, size, err := cacheUsage(ctx, client)
-	if err != nil {
-		return err
-	}
-	fmt.Printf("%s: %d objects, %d bytes\n", bucket, objects, size)
-	return printGCReport()
 }

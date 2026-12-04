@@ -117,13 +117,39 @@ func configureWriter(ctx context.Context, admin *madmin.AdminClient, writerPassw
 	return nil
 }
 
-func cacheUsage(ctx context.Context, client *minio.Client) (objects, size int64, err error) {
+type objectUsage struct {
+	objects int64
+	bytes   int64
+}
+
+type bucketUsage struct {
+	nars     objectUsage
+	narinfos objectUsage
+	other    objectUsage
+}
+
+func (usage bucketUsage) total() objectUsage {
+	return objectUsage{
+		objects: usage.nars.objects + usage.narinfos.objects + usage.other.objects,
+		bytes:   usage.nars.bytes + usage.narinfos.bytes + usage.other.bytes,
+	}
+}
+
+func cacheUsage(ctx context.Context, client *minio.Client) (bucketUsage, error) {
+	var usage bucketUsage
 	for object := range client.ListObjectsIter(ctx, bucket, minio.ListObjectsOptions{Recursive: true}) {
 		if object.Err != nil {
-			return 0, 0, fmt.Errorf("scan cache usage: %w", object.Err)
+			return bucketUsage{}, fmt.Errorf("scan cache usage: %w", object.Err)
 		}
-		objects++
-		size += object.Size
+		category := &usage.other
+		switch {
+		case isNarInfoKey(object.Key):
+			category = &usage.narinfos
+		case narKeyPattern.MatchString(object.Key):
+			category = &usage.nars
+		}
+		category.objects++
+		category.bytes += object.Size
 	}
-	return objects, size, ctx.Err()
+	return usage, ctx.Err()
 }

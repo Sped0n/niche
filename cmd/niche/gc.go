@@ -101,8 +101,8 @@ func (gc *cacheGC) collect(ctx context.Context, clock func() time.Time, report *
 		return false
 	})
 	if !pending {
-		_, usage, err := cacheUsage(ctx, gc.client)
-		if err != nil || usage <= gc.maxBytes {
+		usage, err := cacheUsage(ctx, gc.client)
+		if err != nil || usage.total().bytes <= gc.maxBytes {
 			return err
 		}
 	}
@@ -241,28 +241,4 @@ func writeGCReport(report gcReport) error {
 		return err
 	}
 	return os.Rename(file.Name(), gcReportPath)
-}
-
-func printGCReport() error {
-	file, err := os.Open(gcReportPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer func() { _ = file.Close() }()
-	var report gcReport
-	if err := json.NewDecoder(file).Decode(&report); err != nil {
-		return err
-	}
-	fmt.Printf("GC %s: %d narinfo removed, %d NARs removed, %d bytes reclaimed, %d NARs pending\n",
-		report.FinishedAt.Format(time.RFC3339), report.RemovedNarInfo, report.RemovedNAR, report.ReclaimedBytes, report.PendingNAR)
-	if report.Skipped {
-		fmt.Println("GC skipped: uploads in progress")
-	}
-	if report.Error != "" {
-		fmt.Printf("GC error: %s\n", report.Error)
-	}
-	return nil
 }

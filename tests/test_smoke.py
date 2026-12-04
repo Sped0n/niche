@@ -40,7 +40,7 @@ class TestSmoke(CacheTestCase):
         state = f"type=volume,src={volume},target=/data/.niche"
         mounts = (state, "type=volume,target=/data/silo")
         with self.cache(mounts=mounts, env=env) as cache:
-            self.assertEqual(cache.exec("stats"), "default: 1 objects, 51 bytes")
+            self.assertIn("Usage: 51 B across 1 object", cache.exec("stats").splitlines())
             self.assertEqual(json.loads(cache.exec("writer", "list")), [])
             fresh = create_writer(cache, "fresh-writer")
             retired = create_writer(cache, "retired-writer")
@@ -62,7 +62,7 @@ class TestSmoke(CacheTestCase):
         self.assertIn(b"/data/.niche: not empty", result.stderr)
 
         with self.cache(mounts=mounts, env=env) as cache:
-            self.assertEqual(cache.exec("stats"), "default: 1 objects, 51 bytes")
+            self.assertIn("Usage: 51 B across 1 object", cache.exec("stats").splitlines())
             self.assertEqual(json.loads(cache.exec("writer", "list")), ["fresh-writer"])
             self.expect_http(cache, "/default/before-move", status=404)
             self.expect_http(cache, "/default/retired", method="PUT", body=PAYLOAD, credentials=retired, status=403)
@@ -94,7 +94,7 @@ class TestSmoke(CacheTestCase):
 
             command("docker", "restart", cache.container)
             cache.wait_ready()
-            self.assertEqual(cache.exec("stats"), "default: 3 objects, 77 bytes")
+            self.assertIn("Usage: 77 B across 3 objects", cache.exec("stats").splitlines())
             self.expect_http(cache, "/default/ci-smoke", method="PUT", body=PAYLOAD, credentials=writer)
             cache.exec("writer", "revoke", "ci-writer")
             self.assertEqual(json.loads(cache.exec("writer", "list")), [])
@@ -132,9 +132,26 @@ class TestSmoke(CacheTestCase):
                 self.assertIn(f"{name} and {name}_FILE".encode(), result.stderr)
                 self.assertNotIn(b"conflicting-test-password", result.stderr)
 
+    def test_stats_reports_usage_by_object_type(self) -> None:
+        with self.cache(env=PASSWORD_ENV) as cache:
+            self.expect_http(cache, "/default/nar/stats.nar.xz", method="PUT", body=b"x" * 2048, credentials=WRITER)
+            self.expect_http(
+                cache, "/default/stats.narinfo", method="PUT", body=b"URL: nar/stats.nar.xz\n", credentials=WRITER
+            )
+            lines = [line.strip() for line in cache.exec("stats").splitlines()]
+            for line in (
+                "Cache: default",
+                "Usage: 2.1 KiB across 3 objects",
+                "NARs: 1 object, 2.0 KiB",
+                ".narinfo: 1 object, 22 B",
+                "Other: 1 object, 51 B",
+                "GC: disabled",
+            ):
+                self.assertIn(line, lines)
+
     def test_accepts_passwords_from_environment(self) -> None:
         with self.cache(env=PASSWORD_ENV) as cache:
             self.expect_http(cache, "/default/smoke", method="PUT", body=PAYLOAD, credentials=WRITER)
-            self.assertEqual(cache.exec("stats"), "default: 2 objects, 64 bytes")
+            self.assertIn("Usage: 64 B across 2 objects", cache.exec("stats").splitlines())
             create_writer(cache, "env-writer")
             self.assertEqual(json.loads(cache.exec("writer", "list")), ["env-writer"])

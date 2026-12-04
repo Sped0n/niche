@@ -19,7 +19,7 @@ docker compose exec niche niche healthcheck
 | Command | Result |
 | --- | --- |
 | `docker compose exec niche niche healthcheck` | Cache readiness |
-| `docker compose exec niche niche stats` | Object count, total object bytes, and the last GC pass if enabled |
+| `docker compose exec niche niche stats` | Object counts, sizes by object type, and GC budget usage and last pass |
 | `docker compose exec niche niche writer create ci-runner` | Access key and secret as JSON. The secret is shown once. |
 | `docker compose exec niche niche writer list` | Access key IDs as JSON |
 | `docker compose exec niche niche writer revoke ci-runner` | Revokes the key without deleting objects |
